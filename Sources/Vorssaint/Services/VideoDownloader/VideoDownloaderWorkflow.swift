@@ -135,6 +135,29 @@ final class VideoDownloaderWorkflow: ObservableObject {
         shared.syncWithFeature()
     }
 
+    /// Removes staging directories a previous run left behind. Downloads never resume,
+    /// so an orphan folder (whose owner process is gone) can never be picked up again.
+    /// Running this off the launch path keeps leftover .part files from piling up
+    /// without the UI waiting on filesystem cleanup.
+    static func sweepStaleStagingDirectories() {
+        let savedPath = UserDefaults.standard.string(forKey: DefaultsKey.videoDownloaderDestinationPath)
+        let resolved = VideoDownloaderDestinationSupport.resolved(savedPath: savedPath)
+        VideoDownloaderFileSupport.cleanupStaleDirectories(in: resolved)
+    }
+
+    /// A quit must first cancel inspection, setup, download, finalization or
+    /// cancellation work the workflow still owns, mirroring the begin-
+    /// termination queries the Finder and recorder services expose.
+    static var hasPendingTerminationWork: Bool {
+        guard let sharedInstance else { return false }
+        switch sharedInstance.phase {
+        case .idle, .completed, .failed, .cancelled:
+            return false
+        case .inspecting, .ready, .settingUp, .downloading, .finalizing, .cancelling:
+            return true
+        }
+    }
+
     static func applicationBecameActiveIfNeeded() {
         guard sharedInstance != nil else { return }
         shared.applicationBecameActive()

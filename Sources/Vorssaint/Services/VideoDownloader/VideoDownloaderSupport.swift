@@ -329,7 +329,6 @@ enum VideoDownloaderTerminalSetup {
 enum VideoDownloaderFileSupport {
     static let stagingPrefix = ".vorssaint-video-download-"
     static let ownerMarkerName = ".vorssaint-owner-pid"
-    static let staleAge: TimeInterval = 24 * 60 * 60
     private static let ownerMarkerHeader = "vorssaint-video-download-v1"
 
     /// Cache JavaScript challenge solvers locally so we only download them from GitHub once.
@@ -471,22 +470,22 @@ enum VideoDownloaderFileSupport {
     }
 
     static func cleanupStaleDirectories(in destination: URL,
-                                        now: Date = Date(),
                                         fileManager: FileManager = .default) {
         guard let values = try? fileManager.contentsOfDirectory(at: destination,
-                                                                includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                                                                includingPropertiesForKeys: [.isDirectoryKey],
                                                                 options: [.skipsSubdirectoryDescendants]) else { return }
         for url in values where url.lastPathComponent.hasPrefix(stagingPrefix) {
-            guard let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
+            guard let info = try? url.resourceValues(forKeys: [.isDirectoryKey]),
                   info.isDirectory == true,
-                  let date = info.contentModificationDate,
-                  now.timeIntervalSince(date) >= staleAge,
                   let directoryID = stagingDirectoryID(url),
                   let markerData = try? Data(contentsOf: url.appendingPathComponent(ownerMarkerName)),
                   let ownerPID = ownerPID(from: markerData, expectedID: directoryID) else { continue }
-            if VideoDownloaderProcessTree.isAlive(ownerPID) {
-                continue
-            }
+            // A staging directory is only in use while the process that created it is alive.
+            // Downloads never resume from an existing staging directory (each one gets a fresh
+            // UUID), so an orphan whose owner has exited can never be picked up again and its
+            // leftover .part contents are garbage. Remove it immediately instead of waiting on a
+            // wall-clock grace period; a directory whose owner is still running is never touched.
+            guard !VideoDownloaderProcessTree.isAlive(ownerPID) else { continue }
             try? fileManager.removeItem(at: url)
         }
     }

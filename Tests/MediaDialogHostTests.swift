@@ -6,6 +6,16 @@ import AppKit
 /// The dialog host is extracted from production. Panels, windows and the
 /// application are doubles: no dialog opens and nothing activates.
 enum MediaDialogHostContract {
+    enum AppFeature {
+        struct Feature { var isAvailable = true }
+        static var mediaTools = Feature()
+    }
+    final class DialogState {
+        var pendingDrop: UUID?
+        var running = false
+        var tool = MediaTool.imageCompressor
+        var inputs: [URL] = []
+    }
     final class Island {
         var isVisible = true
         var level = NSWindow.Level(rawValue: 26)
@@ -71,7 +81,25 @@ enum MediaDialogHostContract {
         func refocusAfterModal() { refocuses += 1 }
     }
 
+    /// Menu-bar popover double mirroring production suspend/restore semantics.
+    final class Delegate {
+        var popoverShown = false
+        func suspendPopoverForModalPanel() -> Bool {
+            guard popoverShown else { return false }
+            popoverShown = false
+            return true
+        }
+        func restorePopoverAfterModalPanelIfNeeded(wasShown: Bool) {
+            guard wasShown else { return }
+            popoverShown = true
+        }
+    }
+    private static let delegate = Delegate()
+    static func appDelegate() -> Delegate? { delegate }
+
     static func reset() {
+        delegate.popoverShown = false
+        AppFeature.mediaTools.isAvailable = true
         NSApp = Application()
         DispatchQueue.main = DispatchQueue.Queue()
         NSSavePanel.current = nil
@@ -120,6 +148,41 @@ enum MediaDialogHostTests {
         Context.DispatchQueue.main.drain()
         expect(collapsing.keyRequests == 0 && !Context.Dialogs.panelModalActive,
                "an island that collapsed meanwhile is not made key again")
+
+        Context.reset()
+        Context.NSApp.keyWindow = Context.NotchService.shared.presentationWindow!
+        let selection = Context.DialogState()
+        let picker = Context.Dialogs(workspace: selection)
+        var applied = 0
+        func startPicker() -> Context.NSSavePanel {
+            let panel = Context.NSSavePanel()
+            picker.pickFile(panel) { applied += 1 }
+            return panel
+        }
+        startPicker().finish(.OK)
+        expect(applied == 1 && selection.pendingDrop == nil, "a current modeless choice applies once")
+        let beforeJob = startPicker()
+        selection.running = true
+        beforeJob.finish(.OK)
+        expect(applied == 1, "a picker returning during a conversion leaves the selection alone")
+        selection.running = false
+        let beforeDisable = startPicker()
+        Context.AppFeature.mediaTools.isAvailable = false
+        beforeDisable.finish(.OK)
+        expect(applied == 1, "disabling Media revokes a pending picker")
+        Context.AppFeature.mediaTools.isAvailable = true
+        let beforeDrop = startPicker()
+        let newer = UUID()
+        selection.pendingDrop = newer
+        beforeDrop.finish(.OK)
+        expect(applied == 1 && selection.pendingDrop == newer,
+               "a stale panel neither replaces the selection nor invalidates a newer drop")
+        let beforeChange = startPicker()
+        selection.inputs = [URL(fileURLWithPath: "/changed.jpg")]
+        beforeChange.finish(.OK)
+        expect(applied == 1, "a changed selection rejects the old destination")
+        startPicker().finish(.cancel)
+        expect(applied == 1 && selection.pendingDrop == nil, "cancelling the current choice releases it")
 
         for hidden in [false, true] {
             Context.reset()
